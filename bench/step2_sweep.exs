@@ -2,7 +2,7 @@
 #
 #   mix run bench/step2_sweep.exs
 #
-# 1. Measure D_b = R(1) with Z = 0 (ho0t, no queueing) and teh real Z.
+# 1. Measure D_b = R(1) with Z = 0 (hot, no queueing) and the real Z.
 # 2. PREDICT before measuring: knee N*, ceiling 1/D_b.
 # 3. Sweep N; for each run record X, R, Z, mailbox length Q_w, and derive
 #    W = Q_w / X (Little's law on the mailbox) and D_eff = R - W.
@@ -24,7 +24,7 @@ cal = Bench.run(1, z_ms: z_set_ms, measure_ms: 2000)
 d_b = hot.r_us
 z = cal.z_us
 
-IO.puts("calibration: D_b = R(1, z=0) = #{Float.ropund(d_b, 2)} µs Z measured = #{Float.round(z, 1)} µs")
+IO.puts("calibration: D_b = R(1, z=0) = #{Float.round(d_b, 2)} µs Z measured = #{Float.round(z, 1)} µs")
 
 # 2. predict
 IO.puts("prediction: N* = (D + Z) / D_b = #{round(Model.knee([d_b], z))}")
@@ -89,7 +89,7 @@ rows =
 File.mkdir_p!("bench/results")
 File.write!("bench/results/sweep.csv", Enum.join([header | rows], "\n") <> "\n")
 
-file.write!(
+File.write!(
   "bench/results/calibration.txt",
   "schedulers=#{System.schedulers_online()}\nd_b_us=#{d_b}\nz_us=#{z}\n"
 )

@@ -25,3 +25,6 @@ ex_backtester-*.tar
 
 # macOS Finder metadata.
 .DS_Store
+
+# Python venv for bench plotting.
+/bench/.venv/
