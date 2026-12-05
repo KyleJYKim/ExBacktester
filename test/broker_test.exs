@@ -111,4 +111,17 @@ defmodule ExBacktester.BrokerTest do
 
     assert length(Broker.account(name).trades) == 2
   end
+
+  test "an account opened with record_trades: false keeps no trade log" do
+    name = :"no_log_#{System.unique_integer([:positive])}"
+    :ok = Broker.open_account(name, record_trades: false)
+    :ok = Broker.mark(bar(100.0))
+    {:ok, _} = Broker.order(name, :buy, @ticker, 1)
+    {:ok, _} = Broker.order(name, :sell, @ticker, 1)
+
+    account = Broker.account(name)
+    assert account.trades == []
+    # money still moves: two fees lost on a flat round trip
+    assert_in_delta account.cash, Broker.starting_cash() - 0.2, 0.0001
+  end
 end
