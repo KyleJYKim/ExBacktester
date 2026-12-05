@@ -20,12 +20,13 @@ defmodule ExBacktester.Runner do
     - `csv_path`  : path to an OHLCV CSV
     - `ticker`    : ticker symbol to tag the bars with
     - `specs`     : list of `{module, opts}` strategy child specs
+    - `range`     : `from:` / `to:` dates (inclusive) to replay only part of the file
 
   Returns a list of `%{name, ...metrics...}` maps and also prints a table.
   """
-  def run(csv_path, ticker, specs) do
+  def run(csv_path, ticker, specs, range \\ []) do
     Recorder.reset()
-    bars = CSV.load!(csv_path, ticker)
+    bars = CSV.load!(csv_path, ticker, range)
     :ok = DataFeed.load(bars)
 
     names = Enum.map(specs, fn {module, opts} ->
@@ -44,7 +45,7 @@ defmodule ExBacktester.Runner do
     {:ok, _n} = DataFeed.run()
 
     results = Enum.map(names, &summarise/1)
-    print_table(results, length(bars))
+    print_table(results, bars)
     results
   end
 
@@ -62,8 +63,13 @@ defmodule ExBacktester.Runner do
     }
   end
 
-  defp print_table(results, n_bars) do
-    IO.puts("\n#{n_bars} bars | starting cash #{fmt_money(Broker.starting_cash())}\n")
+  defp print_table(results, bars) do
+    first = hd(bars)
+
+    IO.puts(
+      "\n#{first.ticker} #{first.date} -> #{List.last(bars).date} | #{length(bars)} bars | " <>
+        "starting cash #{fmt_money(Broker.starting_cash())}\n"
+    )
 
     IO.puts(
       String.pad_trailing("strategy", 20) <>

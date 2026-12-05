@@ -6,13 +6,17 @@ defmodule Mix.Tasks.Backtest do
 
     mix backtest
     mix backtest --strategy sma
-    mix backtest --data priv/data/sample.csv -- ticker SAMPLE --qty 50
+    mix backtest --data priv/data/sample.csv --ticker SAMPLE --qty 50
     mix backtest --strategy sma --fast 5 --slow 20
+    mix backtest --ticker AAPL --from 2020-01-01 --to 2023-12-31
 
   ## Options
 
-    * `--data`      - path to the CSV (default `priv/data/sample.csv`)
+    * `--data`      - path to the CSV (default: `priv/data/<ticker>.csv` if `--ticker`
+                      is given, else `priv/data/sample.csv`)
     * `--ticker`    - ticker symbol to tag bars with (default `SAMPLE`)
+    * `--from`      - first bar to replay, YYYY-MM-DD (default: first in the file)
+    * `--to`        - last bar to replay, YYYY-MM-DD (default: last in the file)
     * `--strategy`  - `sma`, `meanrev`, or `both` (default `both`)
     * `--qty`       - shares per order (default 100)
     * `--fast`      - SMA fast window (default 10)
@@ -20,9 +24,11 @@ defmodule Mix.Tasks.Backtest do
     * `--window`    - mean-reversion lookback (default 20)
     * `--entry`     - mean-reversion entry z-score (default 2.0)
 
-  The CSV must have the header `Date,Open,High,Low,Close,Volume`,
-  which is what Stooq and Yahoo Finance export.
-  Download data by hand and drop it in `priv/data/` - fetching it over the network is out of scope for v0.1.
+  The CSV must have the header `Date,Open,High,Low,Close,Volume`.
+  Get real data with `mix data.fetch TICKER`.
+
+  Strategies start with empty rolling windows at `--from`: a 30-day SMA trades
+  only from its 30th bar in the window.
   """
 
   use Mix.Task
@@ -33,6 +39,8 @@ defmodule Mix.Tasks.Backtest do
   @switches [
     data: :string,
     ticker: :string,
+    from: :string,
+    to: :string,
     strategy: :string,
     qty: :integer,
     fast: :integer,
@@ -47,23 +55,46 @@ defmodule Mix.Tasks.Backtest do
 
     unless invalid == [] do
       name = Enum.map_join(invalid, ", ", fn {name, _} -> name end)
-      Mix.raise("unknonw or malformed option(s): #{name}\n\nSee: mix help. backtest")
+      Mix.raise("unknown or malformed option(s): #{name}\n\nSee: mix help backtest")
     end
 
     # The app owns the supervision tree, so it must be running before any process (Broker, DataFeed, ...) can be called.
     Mix.Task.run("app.start")
 
-    data = Keyword.get(opts, :data, "priv/data/sample.csv")
     ticker = Keyword.get(opts, :ticker, "SAMPLE")
+
+    data =
+      cond do
+        opts[:data] -> opts[:data]
+        opts[:ticker] -> Mix.Tasks.Data.Fetch.default_path(ticker)
+        true -> "priv/data/sample.csv"
+      end
     qty = Keyword.get(opts, :qty, 100)
 
     unless File.exists?(data) do
-      Mix.raise("data file not found: #{data}")
+      hint = if opts[:ticker] && !opts[:data], do: "\nFetch it with: mix data.fetch #{ticker}", else: ""
+      Mix.raise("data file not found: #{data}#{hint}")
     end
+
+    range = [from: parse_date(opts[:from], "--from"), to: parse_date(opts[:to], "--to")]
 
     specs = build_specs(Keyword.get(opts, :strategy, "both"), opts, ticker, qty)
 
-    Runner.run(data, ticker, specs)
+    try do
+      Runner.run(data, ticker, specs, range)
+    rescue
+      # bad header, unparsable row, or no bars in the range
+      e in ArgumentError -> Mix.raise(Exception.message(e))
+    end
+  end
+
+  defp parse_date(nil, _flag), do: nil
+
+  defp parse_date(s, flag) do
+    case Date.from_iso8601(s) do
+      {:ok, date} -> date
+      {:error, _} -> Mix.raise("#{flag} must be YYYY-MM-DD, got #{inspect(s)}")
+    end
   end
 
   defp build_specs("sma", opts, ticker, qty), do: [sma_spec(opts, ticker, qty)]
