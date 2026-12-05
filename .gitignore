@@ -25,3 +25,10 @@ ex_backtester-*.tar
 
 # macOS Finder metadata.
 .DS_Store
+
+# Python venv for bench plotting.
+/bench/.venv/
+
+# Market data fetched with mix data.fetch: provider terms forbid redistributing it.
+/priv/data/*.csv
+!/priv/data/sample.csv

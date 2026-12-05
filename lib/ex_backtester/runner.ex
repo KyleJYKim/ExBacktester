@@ -12,7 +12,7 @@ defmodule ExBacktester.Runner do
   which is why the ordering is spelled out here rather than left to chance.
   """
 
-  alias ExBacktester.{DataFeed, Broker, Recorder, Metrics, Data.CSV, StrategySupervisor}
+  alias ExBacktester.{DataFeed, Broker, BuyAndHold, Recorder, Metrics, Data.CSV, StrategySupervisor}
 
   @doc """
   Run a backtest.
@@ -20,12 +20,14 @@ defmodule ExBacktester.Runner do
     - `csv_path`  : path to an OHLCV CSV
     - `ticker`    : ticker symbol to tag the bars with
     - `specs`     : list of `{module, opts}` strategy child specs
+    - `opts`      : `from:` / `to:` dates (inclusive) to replay only part of the file;
+                    `benchmark_qty:` shares for the buy-and-hold row (default 100, nil for none)
 
   Returns a list of `%{name, ...metrics...}` maps and also prints a table.
   """
-  def run(csv_path, ticker, specs) do
+  def run(csv_path, ticker, specs, opts \\ []) do
     Recorder.reset()
-    bars = CSV.load!(csv_path, ticker)
+    bars = CSV.load!(csv_path, ticker, opts)
     :ok = DataFeed.load(bars)
 
     names = Enum.map(specs, fn {module, opts} ->
@@ -44,8 +46,25 @@ defmodule ExBacktester.Runner do
     {:ok, _n} = DataFeed.run()
 
     results = Enum.map(names, &summarise/1)
-    print_table(results, length(bars))
-    results
+    benchmark = buy_and_hold(bars, Keyword.get(opts, :benchmark_qty, 100))
+    print_table(results, benchmark, bars)
+    results ++ List.wrap(benchmark)
+  end
+
+  # Not a strategy process: computed from the bars, outside the Broker.
+  defp buy_and_hold(_bars, nil), do: nil
+
+  defp buy_and_hold(bars, qty) do
+    {curve, shares} = BuyAndHold.equity_curve(bars, qty)
+
+    %{
+      name: :"buy_hold_#{shares}",
+      trades: if(shares > 0, do: 1, else: 0),
+      final_equity: List.last(curve),
+      total_return: Metrics.total_return(curve),
+      sharpe: Metrics.sharpe(curve),
+      max_drawdown: Metrics.max_drawdown(curve)
+    }
   end
 
   defp summarise(name) do
@@ -62,8 +81,13 @@ defmodule ExBacktester.Runner do
     }
   end
 
-  defp print_table(results, n_bars) do
-    IO.puts("\n#{n_bars} bars | starting cash #{fmt_money(Broker.starting_cash())}\n")
+  defp print_table(results, benchmark, bars) do
+    first = hd(bars)
+
+    IO.puts(
+      "\n#{first.ticker} #{first.date} -> #{List.last(bars).date} | #{length(bars)} bars | " <>
+        "starting cash #{fmt_money(Broker.starting_cash())}\n"
+    )
 
     IO.puts(
       String.pad_trailing("strategy", 20) <>
@@ -76,18 +100,25 @@ defmodule ExBacktester.Runner do
 
     IO.puts(String.duplicate("-", 70))
 
-    Enum.each(results, fn r ->
-      IO.puts(
-        String.pad_trailing(to_string(r.name), 20) <>
-        String.pad_leading(to_string(r.trades), 8) <>
-        String.pad_leading(fmt_money(r.final_equity), 14) <>
-        String.pad_leading(fmt_pct(r.total_return), 10) <>
-        String.pad_leading(fmt(r.sharpe), 9) <>
-        String.pad_leading(fmt_pct(r.max_drawdown), 9)
-      )
-    end)
+    Enum.each(results, &print_row/1)
+
+    if benchmark do
+      IO.puts(String.duplicate("-", 70))
+      print_row(benchmark)
+    end
 
     IO.puts("")
+  end
+
+  defp print_row(r) do
+    IO.puts(
+      String.pad_trailing(to_string(r.name), 20) <>
+      String.pad_leading(to_string(r.trades), 8) <>
+      String.pad_leading(fmt_money(r.final_equity), 14) <>
+      String.pad_leading(fmt_pct(r.total_return), 10) <>
+      String.pad_leading(fmt(r.sharpe), 9) <>
+      String.pad_leading(fmt_pct(r.max_drawdown), 9)
+    )
   end
 
   defp fmt_money(x), do: :erlang.float_to_binary(x * 1.0, decimals: 2)

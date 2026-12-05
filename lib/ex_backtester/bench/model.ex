@@ -4,7 +4,7 @@ defmodule ExBacktester.Bench.Model do
   Everything here is a pure function, so every formula can be checked by hand and tested against the course's (software performance) worked examples.
 
   For the Broker benchmark there is a single queueing station (the Broker), so `demands = [d_b]`.
-  The functions accept a list so teh same code works for the multi-station examples in the notes, and for step 3, where the Broker gets split into several stations.
+  The functions accept a list so the same code works for the multi-station examples in the notes, and for step 3, where the Broker gets split into several stations.
 
   Units are whatever passed in, as long as they are consistent (all seconds, or all microseconds).
   """
