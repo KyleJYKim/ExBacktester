@@ -27,7 +27,7 @@ for z <- [0, 1] do
 
   IO.puts(
     "N=1  Z_set=#{z}ms -> X=#{round(result.x_per_s)}/s R=#{Float.round(result.r_us, 2)} µs " <>
-    "Z_measured=#{Float.round(result.z_us, 1)} µs  mailbox=#{Float.round(result.mailbox_mean, 3)} " <>
+    "Z_measured=#{Float.round(result.z_us, 1)} µs  U_cpu=#{Float.round(result.u_cpu, 3)} " <>
     "X(R+Z)=#{Float.round(sys_user_num, 3)}"
   )
 end
