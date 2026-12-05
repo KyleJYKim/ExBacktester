@@ -99,6 +99,9 @@ defmodule ExBacktester.Broker do
   @doc "The starting cash every account is opened with."
   def starting_cash, do: @starting_cash
 
+  @doc "Fee charged on every fill, as a fraction of its gross value."
+  def fee_rate, do: @fee_rate
+
   # ── Server callbacks ────────────────────────────────────────
 
   @impl true

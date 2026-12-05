@@ -23,6 +23,10 @@ defmodule Mix.Tasks.Backtest do
     * `--slow`      - SMA slow window (default 30)
     * `--window`    - mean-reversion lookback (default 20)
     * `--entry`     - mean-reversion entry z-score (default 2.0)
+    * `--verbose`   - log every fill and rejected order (default: only the table)
+
+  The table ends with a buy-and-hold row: `--qty` shares bought at the first
+  close under the Broker's fee, held to the end. That is the baseline to beat.
 
   The CSV must have the header `Date,Open,High,Low,Close,Volume`.
   Get real data with `mix data.fetch TICKER`.
@@ -46,7 +50,8 @@ defmodule Mix.Tasks.Backtest do
     fast: :integer,
     slow: :integer,
     window: :integer,
-    entry: :float
+    entry: :float,
+    verbose: :boolean
   ]
 
   @impl Mix.Task
@@ -60,6 +65,10 @@ defmodule Mix.Tasks.Backtest do
 
     # The app owns the supervision tree, so it must be running before any process (Broker, DataFeed, ...) can be called.
     Mix.Task.run("app.start")
+
+    # Strategies log each fill at info and each rejection at debug; on years of
+    # real data that buries the results table. Warnings and errors still show.
+    Logger.configure(level: if(opts[:verbose], do: :debug, else: :warning))
 
     ticker = Keyword.get(opts, :ticker, "SAMPLE")
 
@@ -76,12 +85,16 @@ defmodule Mix.Tasks.Backtest do
       Mix.raise("data file not found: #{data}#{hint}")
     end
 
-    range = [from: parse_date(opts[:from], "--from"), to: parse_date(opts[:to], "--to")]
+    run_opts = [
+      from: parse_date(opts[:from], "--from"),
+      to: parse_date(opts[:to], "--to"),
+      benchmark_qty: qty
+    ]
 
     specs = build_specs(Keyword.get(opts, :strategy, "both"), opts, ticker, qty)
 
     try do
-      Runner.run(data, ticker, specs, range)
+      Runner.run(data, ticker, specs, run_opts)
     rescue
       # bad header, unparsable row, or no bars in the range
       e in ArgumentError -> Mix.raise(Exception.message(e))
