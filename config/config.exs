@@ -18,6 +18,8 @@ config :ex_backtester, ExBacktesterWeb.Endpoint,
   adapter: Bandit.PhoenixAdapter,
   secret_key_base: "local-dev-only-1mH8c0bq3vQe8Yp4cTqG0d6m2Xw9rKjL7sN5aZ1fU3hV8yB2nE4tP6oR0iW7gD",
   live_view: [signing_salt: "bt-ui-salt"],
+  # Recompile changed code on the next browser request, in dev only.
+  code_reloader: config_env() == :dev,
   pubsub_server: ExBacktester.PubSub,
   render_errors: [formats: [html: ExBacktesterWeb.ErrorHTML], layout: false]
 
@@ -26,3 +28,8 @@ config :phoenix, :json_library, JSON
 
 # Phoenix logs one line per request; keep it.
 config :logger, :console, format: "$time [$level] $message\n"
+
+# Tests: only warnings and errors, not every fill a strategy makes.
+if config_env() == :test do
+  config :logger, level: :warning
+end
