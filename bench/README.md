@@ -24,8 +24,9 @@ after 0.5 s warm-up. Results are in `bench/results/`.
 | 2. Sweep N against the model | `step2_sweep.exs` | `results/sweep.png`, `sweep.csv` |
 | 3. Utilization: which station saturates | `step3_utilization.exs` | `results/utilization.png`, `utilization.csv` |
 | 3b. Broker process flags | `step3b_broker_flags.exs` | `results/broker_flags.csv` |
+| 4. Split the Broker into K shards | `step4_shards.exs` | `results/shards.png`, `shards_s8.csv`, `shards_s4.csv` |
 
-Plots: `bench/.venv/bin/python bench/plot_sweep.py` and `bench/plot_utilization.py`
+Plots: `bench/.venv/bin/python bench/plot_sweep.py` (also `plot_utilization.py`, `plot_shards.py`)
 (the venv only needs matplotlib).
 
 ## Step 2: how good is a prediction from one client?
@@ -116,13 +117,67 @@ the gap between the two runs.
 * **Both together** are best: U_b 0.96 and 6–8% more throughput past the knee,
   peaking at 576k orders/s. U_b still does not reach 1, and D_b still rises.
 
+## Step 4: split the Broker into shards
+
+Each run starts K fresh processes running the Broker's own code
+(`Bench.run(n, shards: k)`); client i trades on shard rem(i, K), so each shard
+holds N/K accounts. The backtest itself still uses one Broker.
+
+**Prediction, written before measuring** (from step 3, 8 schedulers): one Broker
+saturates at about 540k orders/s; the CPU, 8 servers at D_cpu ≈ 8.3 µs of CPU per
+order, at about 960k/s. So X_max(K) ≈ min(K × 540k, 960k): the CPU becomes the
+bottleneck at K = 2, and more shards add nothing.
+
+![shards](results/shards.png)
+
+Peak throughput (max over N = 500..8,000):
+
+| K | 8 schedulers | 4 schedulers | prediction |
+|---:|---:|---:|---:|
+| 1 | 507k | 669k | 540k |
+| 2 | 802k | 916k | 960k |
+| 3 | 893k | 993k | 960k |
+| 4 | 996k | 1,010k | 960k |
+| 8 | 1,088k | 1,063k | 960k |
+
+* **Splitting works, up to the CPU.** Throughput roughly doubles from K = 1 to the
+  ceiling near 1M orders/s, where every scheduler is busy (U_cpu = 1.0). The
+  ceiling was predicted within about 10%.
+* **The scaling was slower than predicted with 8 schedulers.** At K = 2 the
+  shards were still the bottleneck (U_b ≈ 0.88, U_cpu ≈ 0.82), because each
+  shard's demand rose from 1.8 µs at K = 1 to 2.2 µs at K = 2 and 2.7 µs at K = 4.
+* **Why: the 8 "servers" are not equal.** This Mac is an Apple M1 with 4
+  performance and 4 efficiency cores. With 4 schedulers instead of 8:
+  * one Broker gets 669k orders/s instead of 507k (+32%); its demand drops from
+    1.8 to 1.3 µs;
+  * each shard's demand stays near 1.2–1.35 µs at the peak for every K, so shards
+    no longer slow each other down;
+  * the CPU needs about 4 µs per order instead of about 8, and 4 schedulers reach
+    the same ceiling at K = 3 that 8 reach only at K = 8. The efficiency cores add
+    at most about 5–8%.
+
+  macOS does not let a program pin threads to cores, so this is consistent with
+  the efficiency-core explanation but does not prove it; fewer schedulers also
+  means less moving of work between them.
+* **With equal cores the simple model holds.** With 4 schedulers,
+  X_max(1) = U_b / D_b = 0.88 / 1.32 µs ≈ 667k (measured 669k), and the CPU limit
+  4 / D_cpu ≈ 4 / 3.96 µs ≈ 1.01M (measured 1.01–1.06M).
+* **Past the peak, throughput still falls for every K.** Both the CPU time per
+  order (about 3.9 → 5.4 µs with 4 schedulers) and each shard's demand rise with N.
+
+One 4-scheduler sweep went bad partway through: from one run on, exactly one
+scheduler was busy (U_cpu = 0.25) and throughput collapsed. The same sequence in a
+fresh VM did not reproduce it, and the Mac was on AC power with no thermal
+throttling. The cause is unknown. The script now records each run's least-busy
+scheduler and flags any run with an idle one; the sweep in `shards_s4.csv` is a
+clean rerun.
+
 ## Open questions
 
-* **Why does D_b rise past the knee?** Next suspect: the Broker holds one account
-  per client, so its state grows with N (slower map updates, more live data per GC).
-  Test: N clients sharing a fixed number of accounts. If D_b stays flat, state size
-  is the cause.
-* **Where does the last 4% of U_b go?**
-* **Step 4:** split the Broker into shards and check that X scales with the number
-  of shards until the CPU becomes the bottleneck (8 schedulers ≈ 8.3 µs of CPU per
-  order, so about 960k orders/s).
+* **Why does D_b rise past the knee?** Step 4 makes state size unlikely. At K = 8,
+  N = 8,000 each shard holds 1,000 accounts, the same as one Broker at N = 1,000,
+  yet its demand is 2.1 µs instead of 1.4 µs (4 schedulers; 3.3 vs 1.8 µs with 8).
+  The demand follows the total number of clients, not the shard's own state, so the
+  cause looks system-wide: more processes competing for caches and schedulers.
+* **Where does the last 4–10% of U_b go?**
+* **Why did one sweep end up running on a single scheduler?**
