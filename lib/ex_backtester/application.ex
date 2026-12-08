@@ -23,7 +23,12 @@ defmodule ExBacktester.Application do
       ExBacktester.Broker,
       ExBacktester.Recorder,
       ExBacktester.DataFeed,
-      {DynamicSupervisor, name: ExBacktester.StrategySupervisor, strategy: :one_for_one}
+      {DynamicSupervisor, name: ExBacktester.StrategySupervisor, strategy: :one_for_one},
+      # Web UI, started last: it calls into the processes above.
+      # PubSub carries messages between web processes (LiveView needs it).
+      # The Endpoint only listens on port 4000 under `mix phx.server` (config/config.exs).
+      {Phoenix.PubSub, name: ExBacktester.PubSub},
+      ExBacktesterWeb.Endpoint
     ]
 
     opts = [strategy: :one_for_one, name: ExBacktester.Supervisor]
