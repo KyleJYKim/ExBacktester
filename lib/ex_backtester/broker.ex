@@ -116,6 +116,14 @@ defmodule ExBacktester.Broker do
   @spec equity(atom()) :: float() | nil
   def equity(strategy), do: GenServer.call(__MODULE__, {:equity, strategy})
 
+  @doc """
+  Close every account and forget every price. A run calls this first, so that
+  accounts left by an earlier run in the same VM (the web UI runs many) cannot
+  leak cash or positions into this one: `open_account/2` keeps an existing account.
+  """
+  @spec reset() :: :ok
+  def reset, do: GenServer.call(__MODULE__, :reset)
+
   @doc "The starting cash every account is opened with."
   def starting_cash, do: @starting_cash
 
@@ -140,6 +148,11 @@ defmodule ExBacktester.Broker do
       })
 
     {:reply, :ok, %{state | accounts: accounts}}
+  end
+
+  def handle_call(:reset, _from, _state) do
+    {:ok, state} = init(:ok)
+    {:reply, :ok, state}
   end
 
   def handle_call({:mark, bar}, _from, state) do
