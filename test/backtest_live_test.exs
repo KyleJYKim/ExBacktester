@@ -56,6 +56,11 @@ defmodule ExBacktesterWeb.BacktestLiveTest do
       assert html =~ "Buy and hold (100 shares)"
       assert html =~ "Run backtest"
       refute html =~ "Running…"
+
+      # Step 4: both charts, each with the browser hook attached.
+      assert view |> element("#equity-chart[phx-hook=Crosshair]") |> has_element?()
+      assert view |> element("#price-chart[phx-hook=Crosshair]") |> has_element?()
+      assert html =~ "Account value per strategy"
     end
 
     test "results match the Runner called directly", %{view: view} do

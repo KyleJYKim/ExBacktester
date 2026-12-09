@@ -27,18 +27,91 @@ defmodule ExBacktesterWeb.Layouts do
         <script defer src="/assets/phoenix.min.js"></script>
         <script defer src="/assets/phoenix_live_view.min.js"></script>
         <script>
-          window.addEventListener("DOMContentLoaded", () => {
-            const csrf = document.querySelector("meta[name='csrf-token']").content;
-            const liveSocket = new LiveView.LiveSocket("/live", Phoenix.Socket, {params: {_csrf_token: csrf}});
-            liveSocket.connect();
-            window.liveSocket = liveSocket; // try liveSocket.enableDebug() in the browser console
-          });
+          <%= Phoenix.HTML.raw(js()) %>
         </script>
       </head>
       <body>
         {@inner_content}
       </body>
     </html>
+    """
+  end
+
+  # The page's only JavaScript: connect the LiveView socket, and the Crosshair
+  # hook (step 4), which reads values under the pointer from the chart's data-hover.
+  # Text goes in with textContent, never innerHTML, so a label can never become HTML.
+  defp js do
+    """
+    const Hooks = {};
+
+    Hooks.Crosshair = {
+      mounted() { this.bind(); },
+      updated() { this.bind(); },   // a new run re-renders the chart: read the new data
+
+      bind() {
+        const el = this.el, d = JSON.parse(el.dataset.hover);
+        const svg = el.querySelector("svg"), line = el.querySelector(".xhair"), tip = el.querySelector(".tip");
+        let current = null;
+
+        // Nearest sampled bar to an x position in viewBox units (binary search).
+        const nearest = (x) => {
+          let lo = 0, hi = d.xs.length - 1;
+          while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (d.xs[mid] < x) lo = mid; else hi = mid; }
+          return (x - d.xs[lo] < d.xs[hi] - x) ? lo : hi;
+        };
+
+        const row = (value, label, color) => {
+          const r = document.createElement("div"); r.className = "tip-row";
+          if (color) { const k = document.createElement("span"); k.className = "key-line"; k.style.borderColor = color; r.append(k); }
+          const v = document.createElement("strong"); v.textContent = value;
+          const l = document.createElement("span"); l.textContent = " " + label;
+          r.append(v, l); return r;
+        };
+
+        const money = (x) => "$" + x.toLocaleString("en-US", {minimumFractionDigits: 2, maximumFractionDigits: 2});
+
+        const show = (i) => {
+          current = i;
+          const x = d.xs[i];
+          line.setAttribute("x1", x); line.setAttribute("x2", x); line.setAttribute("visibility", "visible");
+          tip.replaceChildren();
+          const head = document.createElement("div"); head.className = "tip-date"; head.textContent = d.dates[i];
+          tip.append(head);
+          d.series.forEach(s => tip.append(row(money(s.values[i]), s.label, s.color)));
+          (d.events[i] || []).forEach(t => { const e = document.createElement("div"); e.className = "tip-event"; e.textContent = t; tip.append(e); });
+          tip.hidden = false;
+          // Place the tooltip beside the crosshair, flipping left near the right edge.
+          const scale = svg.getBoundingClientRect().width / d.w, px = x * scale;
+          const flip = px + tip.offsetWidth + 16 > el.clientWidth;
+          tip.style.left = (flip ? px - tip.offsetWidth - 12 : px + 12) + "px";
+        };
+
+        const hide = () => { current = null; line.setAttribute("visibility", "hidden"); tip.hidden = true; };
+
+        el.onpointermove = (e) => {
+          const r = svg.getBoundingClientRect();
+          show(nearest((e.clientX - r.left) * d.w / r.width));
+        };
+        el.onpointerleave = hide;
+        el.onblur = hide;
+        // Keyboard: focus the chart (Tab), then arrows step through the bars.
+        el.onkeydown = (e) => {
+          const step = e.shiftKey ? 20 : 1;
+          if (e.key === "ArrowRight") show(Math.min(d.xs.length - 1, (current ?? -1) + step));
+          else if (e.key === "ArrowLeft") show(Math.max(0, (current ?? d.xs.length) - step));
+          else if (e.key === "Escape") hide();
+          else return;
+          e.preventDefault();
+        };
+      }
+    };
+
+    window.addEventListener("DOMContentLoaded", () => {
+      const csrf = document.querySelector("meta[name='csrf-token']").content;
+      const liveSocket = new LiveView.LiveSocket("/live", Phoenix.Socket, {hooks: Hooks, params: {_csrf_token: csrf}});
+      liveSocket.connect();
+      window.liveSocket = liveSocket; // try liveSocket.enableDebug() in the browser console
+    });
     """
   end
 
@@ -82,6 +155,27 @@ defmodule ExBacktesterWeb.Layouts do
     summary { cursor: pointer; font-weight: 600; padding: 4px 0; }
     table.fills { margin: 6px 0 12px; max-width: 560px; }
     .side-buy { color: #1f7a3d; } .side-sell { color: var(--bad); }
+    /* charts (step 4): recessive hairline grid, text in ink colors, never the series color */
+    .chart { margin: 16px 0 8px; }
+    figcaption { font-weight: 600; font-size: 14px; margin-bottom: 6px; }
+    .legend { list-style: none; display: flex; flex-wrap: wrap; gap: 4px 16px; padding: 0; margin: 0 0 6px; font-size: 13px; color: #666; }
+    .legend li { display: flex; align-items: center; gap: 6px; }
+    .key-line { display: inline-block; width: 14px; border-top: 2px solid; border-radius: 1px; }
+    .plot { position: relative; }
+    .plot:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 4px; }
+    .plot svg { display: block; width: 100%; height: auto; overflow: visible; }
+    .grid line { stroke: #e7e7e7; stroke-width: 1; }
+    .axis { stroke: #c2c2c2; stroke-width: 1; }
+    .ref { stroke: #c2c2c2; stroke-width: 1; }
+    .tick { fill: #666; font-size: 12px; font-variant-numeric: tabular-nums; }
+    .end-label { fill: #191919; font-size: 12px; font-variant-numeric: tabular-nums; }
+    .xhair { stroke: #8c8c8c; stroke-width: 1; pointer-events: none; }
+    .tip { position: absolute; top: 4px; pointer-events: none; background: #fff; border: 1px solid rgba(11,11,11,0.12);
+           border-radius: 6px; box-shadow: 0 2px 8px rgba(0,0,0,0.08); padding: 6px 10px; font-size: 12px; white-space: nowrap; z-index: 1; }
+    .tip-date { color: #666; margin-bottom: 2px; }
+    .tip-row { display: flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; }
+    .tip-row strong { color: #191919; } .tip-row span:last-child { color: #666; }
+    .tip-event { color: #191919; margin-top: 3px; }
     .flash { background: #e8f1fc; border: 1px solid #b9d4f5; border-radius: 6px; padding: 8px 12px; margin-bottom: 14px; }
     """
   end

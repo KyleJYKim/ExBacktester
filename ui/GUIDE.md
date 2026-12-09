@@ -9,7 +9,7 @@ run and see. Read a step, run it, poke at the code, then go to the next.
 | 1 | "Hello" page at <http://localhost:4001/hello> | Request → endpoint → router → controller → HTML |
 | 2 | A form that reacts as you type, at <http://localhost:4001> | LiveView: page state lives on the server |
 | 3 | Press Run, get the metrics table and fills | Long work without freezing the page (`start_async`) |
-| 4 | Equity and price charts with trades | Charts drawn as SVG from Elixir |
+| 4 | Equity and price charts with trades, hover to read values | SVG from Elixir; a JS hook for the crosshair |
 
 ---
 
@@ -363,3 +363,146 @@ new one per value typed. The UI names them `:sma` and `:meanrev`
 A table says *how much*; it cannot say *when*. Did the SMA lose in 2022 or
 steadily? Step 4 draws the equity curves and the price with each buy and sell
 marked, as SVG built in Elixir.
+
+---
+
+## Step 4: charts
+
+### Run it
+
+No config changed this time, so a running server picks it up on reload. Press
+**Run backtest**. Above the table are two charts:
+
+- **Account value per strategy**: one line per strategy plus buy and hold, with
+  a hairline at the $100K starting cash. The value at the end of each line is
+  labelled.
+- **Close, with each fill**: the price, with every buy (▲, under the line) and
+  sell (▼, over it) in the color of the strategy that made it.
+
+Move the mouse over a chart: a vertical line follows it, and a box lists every
+series' value on that day, plus any fills near it on the price chart. Or press
+`Tab` until a chart is outlined, then use the arrow keys (`Shift` for bigger
+steps, `Esc` to hide).
+
+Clear both dates to run the whole AAPL file (1980 to now). The price chart
+switches to a **log scale**, and says so in its title.
+
+### What a chart is, in code
+
+An SVG chart is just shapes at coordinates: `<line>`, `<path>`, `<polygon>`,
+`<text>`. Drawing one is three questions:
+
+1. **Where does a value go?** A *scale* maps data to pixels: `scale({100_000, 115_000}, {270, 14})`
+   puts $100K at y = 270 and $115K at y = 14. Note the range runs *backwards*:
+   SVG's y axis points down, so bigger values need smaller y.
+2. **What do the axes say?** *Ticks* are round values (`$100K`, `$105K`, ...;
+   years or months for dates) at their scaled positions, with faint gridlines.
+3. **How do I draw 11,586 points?** You don't. A 900-unit-wide plot cannot show
+   more than ~900 distinct x positions, so each line is *decimated* to ~600
+   points: the bars are cut into buckets and each bucket keeps its high and low,
+   so crashes and spikes stay visible.
+
+All of that is arithmetic, so it lives in a plain module with tests
+(`chart.ex`), like the form rules in step 2. `charts.ex` turns the numbers into
+SVG tags, and `BacktestLive` builds the charts **once** in `handle_async`, not in
+`render/1`, which runs on every keystroke.
+
+### Why the x axis is the bar number, not the date
+
+Markets are closed on weekends and holidays. Placing bars by date would leave
+gaps every weekend; placing them by index (bar 0, 1, 2, ...) draws trading
+days side by side, which is what every trading chart does. The date ticks then
+sit at the first bar of each year (or month).
+
+### Why a log scale for long histories
+
+AAPL went from $0.10 to $346. On a linear axis, $0.10 → $1 (a 10× gain) is
+invisible next to $100 → $346, and 25 years of fills pile onto the zero line. On
+a log axis, equal distances are equal *ratios*: $1 → $10 is as tall as
+$10 → $100. The price chart switches to log when the max is over 20× the min.
+
+The equity chart stays linear. Look at it for the full history: all three
+lines are flat for 25 years. That's not a drawing bug. Each order is a fixed
+100 shares, and 100 shares at $0.50 is $50, so early trades barely move a
+$100K account. The chart shows a weakness of the *strategy setup* (fixed share
+count instead of a share of equity) that the table alone hides.
+
+### The design rules followed
+
+From the `dataviz` skill's checklist:
+
+- **Color follows the entity.** SMA is always blue, mean reversion always orange,
+  buy and hold always aqua, even when only one strategy runs. The palette was run
+  through a color-blindness validator.
+- **Shape, not only color.** ▲/▼ carry buy/sell, so the chart works for
+  color-blind readers and in black-and-white print.
+- **Text in ink colors**, never the series color (orange text on white is hard to
+  read). The colored line or dot *beside* a label carries the identity.
+- **Legend plus selective direct labels.** The end of each line is labelled; if
+  two labels would overlap, the lower one is dropped (not nudged away from its
+  line), and the legend and tooltip still name it.
+- **Recessive chrome.** 1px light gridlines, no chart borders, 2px lines.
+- **The table stays.** Everything the tooltip shows is also in the table or the
+  fills list, so the chart never hides information behind a mouse.
+
+### When you need JavaScript: hooks
+
+Steps 2 and 3 needed no JavaScript of ours, because every interaction was "user does
+something → server updates state → page follows". A crosshair is different. It
+moves 60 times a second with the mouse. Sending each movement to the server and
+waiting for the new line position would lag and waste the network. This is
+purely visual and needs no server state, so it belongs in the browser.
+
+LiveView's answer is a **hook**: a JavaScript object attached to an element by
+`phx-hook="Crosshair"`. Its `mounted()` runs when the element appears and
+`updated()` when the server re-renders it (a new run). It's in
+`layouts.ex`, the `js/0` function:
+
+- The server puts the data the hook needs on the element, as JSON in
+  `data-hover`: x positions of ~600 bars, their dates, every series' value
+  there, and the fills near each.
+- On `pointermove`, the hook finds the nearest bar (binary search), moves the
+  `<line class="xhair">`, and fills the tooltip.
+- Text goes in with `textContent`, never `innerHTML`: a label can never turn into
+  HTML that runs.
+
+Rule of thumb: **state and decisions on the server (LiveView); purely visual,
+high-frequency effects in the browser (hooks).**
+
+### Files
+
+| File | Role |
+|------|------|
+| `chart.ex` | Pure math: `scale/2`, `nice_ticks/3`, `log_ticks/3`, `date_ticks/2`, `decimate/2`, `path/1`, `money/1` |
+| `charts.ex` | `build/1` (result → geometry, once) and the `time_chart/1` component (geometry → SVG) |
+| `layouts.ex` | The `Crosshair` hook (`js/0`) and chart CSS |
+| `backtest_live.ex` | Builds charts in `handle_async`, renders `<.time_chart>` twice |
+| `test/chart_test.exs` | The math, and charts built from a real sample backtest: every point and marker inside the plot, hover data aligned |
+
+### Try this
+
+1. **Find a fill.** On the 2020–2023 AAPL run, hover over a ▲ on the price chart: the
+   tooltip names the strategy, shares and price. Then open the same strategy's
+   Fills list below the table and find that row.
+2. **Watch the hook.** Open dev tools → Console, then
+   `document.querySelector("#price-chart").dataset.hover.length`: the size of the
+   data the server handed the hook (about 16 KB for 4 years; the equity chart, with three series, about 24 KB).
+3. **Toggle log scale.** In `charts.ex`, change `hi / lo > 20` to `hi / lo > 1`
+   and run 2020–2023: same data, log axis. Compare how a 2020 drop looks.
+4. **Size by equity (a strategy change the chart motivated).** The flat 25 years
+   come from a fixed 100 shares per order. How would `SmaCrossover` buy, say,
+   10% of its equity instead? (It would need to ask the Broker for its cash.) Try
+   it and compare the full-history equity chart.
+
+### Where to go from here
+
+The UI now covers the whole loop: choose → run → read the numbers → see when it
+happened. Natural next steps, each a self-contained exercise in what you've
+learned:
+
+- **Fetch from the page:** a ticker box that runs `Tiingo.fetch/2` with
+  `start_async`, like Run (step 3).
+- **Parameter sweep:** run SMA for fast = 5..20 and show a heatmap of returns
+  (a slow job: `start_async`, with progress sent over PubSub).
+- **Live replay:** have the DataFeed broadcast each bar over PubSub and draw the
+  equity curve growing bar by bar.

@@ -21,6 +21,8 @@ defmodule ExBacktesterWeb.BacktestLive do
 
   alias ExBacktester.Runner
   alias ExBacktesterWeb.BacktestForm, as: Form
+  alias ExBacktesterWeb.Charts
+  import ExBacktesterWeb.Charts, only: [time_chart: 1]
 
   # ── 1. mount: the starting state ────────────────────────────
 
@@ -34,7 +36,7 @@ defmodule ExBacktesterWeb.BacktestLive do
       |> assign(tickers: tickers, events: 0, last_change: nil, message: nil)
       # Step 3: the run. `running` while a backtest is in flight; `result` holds
       # the last one, together with the plan it ran (`result.plan`).
-      |> assign(running: false, result: nil, run_error: nil)
+      |> assign(running: false, result: nil, run_error: nil, charts: nil)
       |> load_ticker(ticker)
       |> update_form(Form.defaults(ticker))
 
@@ -97,7 +99,9 @@ defmodule ExBacktesterWeb.BacktestLive do
 
   @impl true
   def handle_async(:backtest, {:ok, result}, socket) do
-    {:noreply, assign(socket, running: false, result: result)}
+    # Chart geometry is computed once here, not in render/1: render runs on every
+    # keystroke in the form, and the charts only change when a new result arrives.
+    {:noreply, assign(socket, running: false, result: result, charts: Charts.build(result))}
   end
 
   def handle_async(:backtest, {:exit, reason}, socket) do
@@ -225,7 +229,7 @@ defmodule ExBacktesterWeb.BacktestLive do
         </section>
       </div>
 
-      <.results :if={@result || @run_error} result={@result} run_error={@run_error}
+      <.results :if={@result || @run_error} result={@result} charts={@charts} run_error={@run_error}
         stale={@result && @result.plan != @plan} />
     </main>
     """
@@ -234,6 +238,7 @@ defmodule ExBacktesterWeb.BacktestLive do
   # ── the results card (step 3) ───────────────────────────────
 
   attr :result, :map, required: true
+  attr :charts, :map, required: true
   attr :run_error, :string, required: true
   attr :stale, :boolean, required: true
 
@@ -251,6 +256,9 @@ defmodule ExBacktesterWeb.BacktestLive do
         <p :if={@stale} class="note">
           These results are for the settings of the last run. The form has changed since; press Run to update.
         </p>
+
+        <.time_chart chart={@charts.equity} />
+        <.time_chart chart={@charts.price} />
 
         <table>
           <thead>
