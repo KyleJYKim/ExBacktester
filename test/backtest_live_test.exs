@@ -35,7 +35,48 @@ defmodule ExBacktesterWeb.BacktestLiveTest do
     assert html =~ ~r{<dt>Events</dt>\s*<dd>2</dd>}
   end
 
-  test "Run says what comes next", %{view: view} do
-    assert view |> form("#backtest") |> render_submit() =~ "arrives in step 3"
+  describe "Run" do
+    # The committed sample file, so these tests do not need a fetched AAPL.
+    setup %{view: view} do
+      view |> form("#backtest", bt: %{ticker: "SAMPLE"}) |> render_change()
+      :ok
+    end
+
+    test "shows Running… at once, then the results", %{view: view} do
+      # render_submit returns the page right after handle_event: the backtest is
+      # still running in its task.
+      html = view |> form("#backtest") |> render_submit()
+      assert html =~ "Running…"
+      refute html =~ "Results:"
+
+      # render_async waits for the task, then returns the page after handle_async.
+      html = render_async(view)
+      assert html =~ "Results: SAMPLE"
+      assert html =~ "SMA crossover, 10 / 30 bars"
+      assert html =~ "Buy and hold (100 shares)"
+      assert html =~ "Run backtest"
+      refute html =~ "Running…"
+    end
+
+    test "results match the Runner called directly", %{view: view} do
+      view |> form("#backtest", bt: %{meanrev: "false"}) |> render_submit()
+      html = render_async(view)
+
+      %{results: [sma]} =
+        ExBacktester.Runner.backtest("priv/data/sample.csv", "SAMPLE", [
+          {ExBacktester.Strategy.SmaCrossover, [name: :sma, ticker: "SAMPLE", fast: 10, slow: 30, qty: 100]}
+        ])
+
+      assert html =~ :erlang.float_to_binary(sma.final_equity, decimals: 2)
+      assert html =~ "#{sma.trades} fills"
+    end
+
+    test "changing the form after a run marks the results as stale", %{view: view} do
+      view |> form("#backtest") |> render_submit()
+      render_async(view)
+
+      html = view |> form("#backtest", bt: %{fast: "12"}) |> render_change()
+      assert html =~ "The form has changed since"
+    end
   end
 end

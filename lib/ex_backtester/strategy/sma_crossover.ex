@@ -125,7 +125,7 @@ defmodule ExBacktester.Strategy.SmaCrossover do
   defp submit(state, side, bar) do
     case Broker.order(state.name, side, state.ticker, state.qty) do
       {:ok, fill} ->
-        Logger.info(
+        Logger.debug(
           "#{state.name} #{side} #{fill.qty} #{fill.ticker} " <>
             "@ #{Float.round(fill.price, 2)} on #{fill.date}"
         )

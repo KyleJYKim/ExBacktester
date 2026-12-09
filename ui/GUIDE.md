@@ -8,7 +8,7 @@ run and see. Read a step, run it, poke at the code, then go to the next.
 | 0 | `mix test` passes running a backtest twice | An engine a UI can call again and again |
 | 1 | "Hello" page at <http://localhost:4001/hello> | Request → endpoint → router → controller → HTML |
 | 2 | A form that reacts as you type, at <http://localhost:4001> | LiveView: page state lives on the server |
-| 3 | Press Run, get the metrics table | Long work without freezing the page |
+| 3 | Press Run, get the metrics table and fills | Long work without freezing the page (`start_async`) |
 | 4 | Equity and price charts with trades | Charts drawn as SVG from Elixir |
 
 ---
@@ -245,3 +245,121 @@ that comes back. It runs in milliseconds as part of `mix test`.
 Run doesn't run anything yet. Step 3 calls `Runner.backtest/4`, which takes a
 moment on years of data. The question then is how to keep the page responsive
 while it works.
+
+---
+
+## Step 3: Run, without freezing the page
+
+### Run it
+
+Changed `config/config.exs`? **Restart the server** (`Ctrl+C` twice, then
+`mix phx.server`). The code reloader picks up `.ex` files, but config is read
+only at startup; it shows a "you must restart your server" error page instead.
+
+Open <http://localhost:4001>, press **Run backtest**. The button reads
+"Running…" for a moment, then a results card appears: one row per strategy,
+the buy-and-hold baseline under a line, and a "Fills" list per strategy (click to
+open). Change a field afterwards: a note says the results are for the old
+settings.
+
+### The problem: a LiveView does one thing at a time
+
+A LiveView is one process, and a process handles one message at a time. If
+`handle_event("run", ...)` called `Runner.backtest/4` itself, the process would be
+busy until the backtest finished: no "Running…" (render only happens after
+`handle_event` returns), and every keystroke in the form would queue up,
+unanswered. For 150 ms you would not notice; for a 10-second parameter sweep the
+page would look dead.
+
+### The fix: `start_async`
+
+```
+ browser            BacktestLive process                 Task process
+ ───────            ────────────────────                 ────────────
+ Run ──"run"──►     handle_event("run")
+                      assign(running: true)
+                      start_async(:backtest, fn) ────►  Runner.backtest(...)
+ "Running…" ◄──     render (returns at once)                  │ works
+ typing works ──►   handle_event("change") ...                 │
+                                                               ▼
+ results    ◄──     handle_async(:backtest, {:ok, result}) ◄── done
+                      assign(running: false, result: result)
+```
+
+`start_async(socket, :backtest, fn)` runs `fn` in a new process (a Task) and
+returns immediately. When the function returns, LiveView calls
+`handle_async(:backtest, {:ok, value}, socket)`; if it crashed,
+`handle_async(:backtest, {:exit, reason}, socket)`. Either way the page process
+itself never crashed, so the page just shows the error.
+
+The pattern is always the same three parts:
+
+1. **Before**: set a "working" flag in the state (`running: true`); the template
+   shows "Running…" and disables the button.
+2. **Work** in `start_async`.
+3. **After**: `handle_async` stores the result and clears the flag.
+
+### Details worth knowing
+
+**Copy what the task needs into variables first.** The function passed to
+`start_async` runs in another process, and every variable it mentions is copied
+into that process. `handle_event` therefore pulls `path`, `specs`, `opts` out of
+the socket *before* the `fn`. Writing `socket.assigns.plan` inside the `fn`
+would copy the whole socket, including the 11,000 bar dates.
+
+**The server decides, not the button.** The Run button is disabled while
+running, but a second `handle_event("run")` clause still refuses a run while one
+is in flight. Anything the browser does can be faked, so the rule lives on the
+server, and the disabled button is just a convenience.
+
+**Closing the tab mid-run.** The task is linked to the page's process: close the
+tab and both are killed. A killed process does not run its `after` blocks, so the
+run's strategies stayed registered and the *next* run crashed with
+`:already_started`. `Runner` now clears leftovers at the start of every run, and
+`test/runner_test.exs` kills a run halfway to prove it.
+
+**Two tabs pressing Run at once** both call `Runner.backtest/4`, which takes a
+lock: the second waits its turn (its button says "Running…" a little longer).
+
+**No atoms from user input.** `mix backtest` names strategies `:sma_10_30`, built
+from the numbers. Atoms are never garbage-collected, so a web form must not make a
+new one per value typed. The UI names them `:sma` and `:meanrev`
+(`BacktestForm.specs/1`), and the Runner's baseline is now `:buy_hold` with a
+`shares` field.
+
+### Files changed
+
+| File | Change |
+|------|--------|
+| `backtest_live.ex` | `handle_event("run")` starts the task; `handle_async/3` takes the result; `results/1` component draws the table and fills |
+| `backtest_form.ex` | `specs/1`, `run_opts/1`: a plan → `Runner.backtest/4` arguments |
+| `runner.ex` | clears strategies left by a killed run; `:buy_hold` name |
+| strategies | fills log at `debug`, so a run from the page does not flood the server terminal |
+| `config/config.exs` | dev log level `:info` (requests yes, fills no) |
+
+### Tests
+
+`render_submit` returns the page right after `handle_event`, so the test sees
+"Running…"; `render_async(view)` waits for the task and returns the page after
+`handle_async`. One test checks the page shows the same final equity as calling
+`Runner.backtest/4` directly: the UI must not change the numbers.
+
+### Try this
+
+1. **See the wait.** In the `start_async` function, add `Process.sleep(3000)`
+   before `:timer.tc`. Press Run, then type in the form while it runs: the form
+   still reacts. Then remove the sleep.
+2. **See a crash handled.** Instead, add `raise "boom"` inside the function.
+   Press Run: the page shows "The backtest failed: boom" and stays usable.
+3. **Two tabs.** With the sleep from 1, open two tabs and press Run in both:
+   the second finishes about 3 s after the first (the lock).
+4. **Cancel.** Add a Cancel button shown while running, with
+   `phx-click="cancel"`, and a `handle_event("cancel", ...)` that calls
+   `cancel_async(socket, :backtest)` and sets `running: false`. (The Runner's
+   cleanup from step 3 is what makes cancelling safe.)
+
+### What step 3 cannot do
+
+A table says *how much*; it cannot say *when*. Did the SMA lose in 2022 or
+steadily? Step 4 draws the equity curves and the price with each buy and sell
+marked, as SVG built in Elixir.

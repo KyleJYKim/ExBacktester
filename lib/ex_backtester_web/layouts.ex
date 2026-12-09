@@ -73,6 +73,15 @@ defmodule ExBacktesterWeb.Layouts do
     dt { color: var(--muted); }
     dd { margin: 0; }
     pre { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 10px; font-size: 12px; overflow-x: auto; margin: 0; }
+    table { border-collapse: collapse; width: 100%; font-size: 14px; }
+    th { text-align: left; font-size: 12px; color: var(--muted); font-weight: 600; border-bottom: 1px solid var(--line); padding: 6px 8px; }
+    td { padding: 6px 8px; border-bottom: 1px solid var(--line); }
+    .num { text-align: right; font-variant-numeric: tabular-nums; }
+    tbody.baseline td { border-top: 2px solid var(--line); color: var(--muted); }
+    details { margin: 6px 0; }
+    summary { cursor: pointer; font-weight: 600; padding: 4px 0; }
+    table.fills { margin: 6px 0 12px; max-width: 560px; }
+    .side-buy { color: #1f7a3d; } .side-sell { color: var(--bad); }
     .flash { background: #e8f1fc; border: 1px solid #b9d4f5; border-radius: 6px; padding: 8px 12px; margin-bottom: 14px; }
     """
   end

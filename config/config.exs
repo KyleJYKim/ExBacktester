@@ -29,7 +29,12 @@ config :phoenix, :json_library, JSON
 # Phoenix logs one line per request; keep it.
 config :logger, :console, format: "$time [$level] $message\n"
 
-# Tests: only warnings and errors, not every fill a strategy makes.
+# Dev server: one line per request; strategies' fills (debug) stay out of it.
+if config_env() == :dev do
+  config :logger, level: :info
+end
+
+# Tests: only warnings and errors.
 if config_env() == :test do
   config :logger, level: :warning
 end

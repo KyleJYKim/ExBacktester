@@ -19,6 +19,7 @@ defmodule ExBacktesterWeb.BacktestLive do
 
   use Phoenix.LiveView
 
+  alias ExBacktester.Runner
   alias ExBacktesterWeb.BacktestForm, as: Form
 
   # ── 1. mount: the starting state ────────────────────────────
@@ -31,6 +32,9 @@ defmodule ExBacktesterWeb.BacktestLive do
     socket =
       socket
       |> assign(tickers: tickers, events: 0, last_change: nil, message: nil)
+      # Step 3: the run. `running` while a backtest is in flight; `result` holds
+      # the last one, together with the plan it ran (`result.plan`).
+      |> assign(running: false, result: nil, run_error: nil)
       |> load_ticker(ticker)
       |> update_form(Form.defaults(ticker))
 
@@ -53,15 +57,55 @@ defmodule ExBacktesterWeb.BacktestLive do
     {:noreply, socket}
   end
 
-  # Run pressed (`phx-submit`). Running the backtest comes in step 3.
+  # Run pressed (`phx-submit`), with a valid plan and nothing running: start the
+  # backtest in a separate process and return at once. This LiveView stays free
+  # to handle events and re-render ("Running…") while the backtest works.
+  def handle_event("run", _params, %{assigns: %{plan: plan, running: false}} = socket) when plan != nil do
+    # Copy what the task needs into local variables first. The function below runs
+    # in another process, and anything it mentions is copied there: writing
+    # `socket.assigns.plan` inside it would copy the whole socket.
+    path = Form.path(plan.ticker)
+    specs = Form.specs(plan)
+    opts = Form.run_opts(plan)
+
+    socket =
+      socket
+      |> assign(events: socket.assigns.events + 1, last_change: "Run button")
+      |> assign(running: true, run_error: nil, message: nil)
+      |> start_async(:backtest, fn ->
+        {micros, data} = :timer.tc(fn -> Runner.backtest(path, plan.ticker, specs, opts) end)
+        %{plan: plan, data: data, ms: div(micros, 1000)}
+      end)
+
+    {:noreply, socket}
+  end
+
+  # Run pressed while the form is invalid or a run is in flight. The button is
+  # disabled then, but the server never relies on the browser for that.
   def handle_event("run", _params, socket) do
     message =
-      if socket.assigns.plan,
-        do: "Running backtests arrives in step 3. The plan on the right is what it will run.",
-        else: "Fix the fields marked in red first."
+      if socket.assigns.running, do: "A backtest is already running.", else: "Fix the fields marked in red first."
 
     {:noreply, assign(socket, events: socket.assigns.events + 1, last_change: "Run button", message: message)}
   end
+
+  # ── 2b. handle_async: the background work reports back ─────
+  #
+  # `start_async` ran the function in a Task. When it finishes, LiveView calls
+  # this with `{:ok, value}`, or `{:exit, reason}` if it crashed. A crash there
+  # ends only the task: this process, and so the page, carries on.
+
+  @impl true
+  def handle_async(:backtest, {:ok, result}, socket) do
+    {:noreply, assign(socket, running: false, result: result)}
+  end
+
+  def handle_async(:backtest, {:exit, reason}, socket) do
+    {:noreply, assign(socket, running: false, run_error: run_error(reason))}
+  end
+
+  defp run_error({%{__exception__: true} = e, _stacktrace}), do: Exception.message(e)
+  defp run_error(reason), do: inspect(reason)
 
   # ── state helpers ───────────────────────────────────────────
 
@@ -91,7 +135,7 @@ defmodule ExBacktesterWeb.BacktestLive do
     ~H"""
     <main>
       <h1>ExBacktester</h1>
-      <p class="lede">Step 2: the form checks itself as you type. Nothing reloads.</p>
+      <p class="lede">Pick data and strategies, then Run. The form checks itself as you type.</p>
 
       <div :if={@message} class="flash">{@message}</div>
 
@@ -138,7 +182,9 @@ defmodule ExBacktesterWeb.BacktestLive do
           </div>
 
           <p :if={@errors["strategies"]} class="error">{@errors["strategies"]}</p>
-          <button type="submit" disabled={is_nil(@plan)}>Run backtest</button>
+          <button type="submit" disabled={is_nil(@plan) or @running}>
+            {if @running, do: "Running…", else: "Run backtest"}
+          </button>
         </form>
 
         <section style="display: grid; gap: 20px">
@@ -178,7 +224,96 @@ defmodule ExBacktesterWeb.BacktestLive do
           </div>
         </section>
       </div>
+
+      <.results :if={@result || @run_error} result={@result} run_error={@run_error}
+        stale={@result && @result.plan != @plan} />
     </main>
+    """
+  end
+
+  # ── the results card (step 3) ───────────────────────────────
+
+  attr :result, :map, required: true
+  attr :run_error, :string, required: true
+  attr :stale, :boolean, required: true
+
+  defp results(assigns) do
+    ~H"""
+    <section class="card" style="margin-top: 20px">
+      <p :if={@run_error} class="error">The backtest failed: {@run_error}</p>
+
+      <%= if @result do %>
+        <h2>
+          Results: {@result.plan.ticker}, {@result.plan.from} to {@result.plan.to},
+          {@result.plan.bars} bars
+          <span class="muted">(ran in {@result.ms} ms)</span>
+        </h2>
+        <p :if={@stale} class="note">
+          These results are for the settings of the last run. The form has changed since; press Run to update.
+        </p>
+
+        <table>
+          <thead>
+            <tr>
+              <th>Strategy</th>
+              <th class="num">Trades</th>
+              <th class="num">Final equity</th>
+              <th class="num">Return</th>
+              <th class="num">vs buy &amp; hold</th>
+              <th class="num">Sharpe</th>
+              <th class="num">Max drawdown</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr :for={r <- @result.data.results}>
+              <td>{label(r, @result.plan)}</td>
+              <td class="num">{r.trades}</td>
+              <td class="num">{money(r.final_equity)}</td>
+              <td class="num">{pct(r.total_return)}</td>
+              <td class="num">{versus(r, @result.data.benchmark)}</td>
+              <td class="num">{num(r.sharpe)}</td>
+              <td class="num">{pct(r.max_drawdown)}</td>
+            </tr>
+          </tbody>
+          <%!-- List.wrap: nil -> [] (no row), a result -> [result] (one row) --%>
+          <tbody :for={b <- List.wrap(@result.data.benchmark)} class="baseline">
+            <tr>
+              <td>{label(b, @result.plan)}</td>
+              <td class="num">{b.trades}</td>
+              <td class="num">{money(b.final_equity)}</td>
+              <td class="num">{pct(b.total_return)}</td>
+              <td class="num muted">baseline</td>
+              <td class="num">{num(b.sharpe)}</td>
+              <td class="num">{pct(b.max_drawdown)}</td>
+            </tr>
+          </tbody>
+        </table>
+        <p class="muted">
+          Each strategy starts with {money(ExBacktester.Broker.starting_cash())} and pays a
+          {pct(ExBacktester.Broker.fee_rate())} fee on every fill. "vs buy &amp; hold" is the
+          difference in return, in percentage points.
+        </p>
+
+        <h2 style="margin-top: 18px">Fills</h2>
+        <details :for={r <- @result.data.results}>
+          <summary>{label(r, @result.plan)}: {r.trades} fills</summary>
+          <table class="fills">
+            <thead>
+              <tr><th>Date</th><th>Side</th><th class="num">Shares</th><th class="num">Price</th><th class="num">Fee</th></tr>
+            </thead>
+            <tbody>
+              <tr :for={f <- r.fills}>
+                <td>{f.date}</td>
+                <td class={"side-#{f.side}"}>{f.side}</td>
+                <td class="num">{f.qty}</td>
+                <td class="num">{money(f.price)}</td>
+                <td class="num">{money(f.fee)}</td>
+              </tr>
+            </tbody>
+          </table>
+        </details>
+      <% end %>
+    </section>
     """
   end
 
@@ -228,6 +363,24 @@ defmodule ExBacktesterWeb.BacktestLive do
   defp first(dates), do: hd(dates)
   defp last([]), do: nil
   defp last(dates), do: List.last(dates)
+
+  defp label(%{name: :buy_hold, shares: shares}, _plan), do: "Buy and hold (#{shares} shares)"
+
+  defp label(%{name: name}, plan) do
+    plan.strategies |> Enum.find(&(elem(&1, 0) == name)) |> describe()
+  end
+
+  defp versus(_r, nil), do: ""
+
+  defp versus(r, benchmark) do
+    points = (r.total_return - benchmark.total_return) * 100
+    sign = if points >= 0, do: "+", else: "−"
+    "#{sign}#{:erlang.float_to_binary(abs(points), decimals: 2)} pts"
+  end
+
+  defp money(x), do: :erlang.float_to_binary(x * 1.0, decimals: 2)
+  defp num(x), do: :erlang.float_to_binary(x * 1.0, decimals: 2)
+  defp pct(x), do: :erlang.float_to_binary(x * 100.0, decimals: 2) <> "%"
 
   defp describe({:sma, fast, slow}), do: "SMA crossover, #{fast} / #{slow} bars"
   defp describe({:meanrev, window, entry}), do: "Mean reversion, #{window} bars, entry at z = -#{entry}"

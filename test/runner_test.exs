@@ -26,6 +26,22 @@ defmodule ExBacktester.RunnerTest do
     assert Enum.all?(first.results, &(length(&1.equity) == length(first.bars)))
   end
 
+  test "a run killed half-way does not break the next one" do
+    # Kill a run mid-replay, as closing the browser tab does to the web UI's task.
+    # Its `after` does not run, so its strategies stay registered.
+    {pid, ref} = spawn_monitor(fn -> Runner.backtest(@csv, "SAMPLE", specs()) end)
+    wait_until(fn -> Process.whereis(:meanrev_test) end)
+    Process.exit(pid, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^pid, :killed}
+
+    first = Runner.backtest(@csv, "SAMPLE", specs())
+    assert first.results == Runner.backtest(@csv, "SAMPLE", specs()).results
+  end
+
+  defp wait_until(fun) do
+    unless fun.(), do: wait_until(fun)
+  end
+
   test "strategies are stopped when the run ends" do
     Runner.backtest(@csv, "SAMPLE", specs())
     assert Process.whereis(:sma_test) == nil

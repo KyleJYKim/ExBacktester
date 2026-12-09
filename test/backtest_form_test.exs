@@ -47,6 +47,16 @@ defmodule ExBacktesterWeb.BacktestFormTest do
     assert {nil, %{"ticker" => _}} = validate(%{"ticker" => "../../etc/passwd"})
   end
 
+  test "a plan becomes Runner arguments, with fixed strategy names" do
+    {plan, _} = validate(%{"fast" => "5", "slow" => "20", "qty" => "7", "from" => "2024-01-11"})
+
+    assert [{ExBacktester.Strategy.SmaCrossover, sma}, {ExBacktester.Strategy.MeanReversion, mr}] = Form.specs(plan)
+    assert sma[:name] == :sma and sma[:fast] == 5 and sma[:slow] == 20 and sma[:qty] == 7
+    assert mr[:name] == :meanrev and mr[:window] == 20 and mr[:entry] == 2.0
+
+    assert Form.run_opts(plan) == [from: ~D[2024-01-11], to: ~D[2024-04-09], benchmark_qty: 7]
+  end
+
   test "a range too short to trade is a note, not an error" do
     # 20 bars: enough for a 20-bar mean reversion, not for a 30-bar SMA.
     {plan, errors} = validate(%{"to" => "2024-01-20"})

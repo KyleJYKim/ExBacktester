@@ -13,6 +13,7 @@ defmodule ExBacktesterWeb.BacktestForm do
   """
 
   alias ExBacktester.Data.CSV
+  alias ExBacktester.Strategy.{SmaCrossover, MeanReversion}
 
   @data_dir "priv/data"
 
@@ -114,6 +115,27 @@ defmodule ExBacktesterWeb.BacktestForm do
       {nil, errors}
     end
   end
+
+  @doc """
+  The strategy specs `Runner.backtest/4` takes, for a plan.
+
+  The names are fixed atoms (`:sma`, `:meanrev`), not built from the numbers like
+  `mix backtest` does (`:sma_10_30`): atoms are never garbage-collected, so a page
+  must not create a new one for every value someone types.
+  """
+  def specs(plan) do
+    Enum.map(plan.strategies, fn
+      {:sma, fast, slow} ->
+        {SmaCrossover, [name: :sma, ticker: plan.ticker, fast: fast, slow: slow, qty: plan.qty]}
+
+      {:meanrev, window, entry} ->
+        {MeanReversion,
+         [name: :meanrev, ticker: plan.ticker, window: window, entry: entry, exit: 0.0, qty: plan.qty]}
+    end)
+  end
+
+  @doc "The options `Runner.backtest/4` takes, for a plan."
+  def run_opts(plan), do: [from: plan.from, to: plan.to, benchmark_qty: plan.qty]
 
   # ── window ─────────────────────────────────────────────────
 

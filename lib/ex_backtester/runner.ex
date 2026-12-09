@@ -54,6 +54,7 @@ defmodule ExBacktester.Runner do
 
   defp do_backtest(csv_path, ticker, specs, opts) do
     bars = CSV.load!(csv_path, ticker, opts)
+    stop_leftover_strategies()
     :ok = Broker.reset()
     :ok = Recorder.reset()
     :ok = DataFeed.load(bars)
@@ -75,6 +76,17 @@ defmodule ExBacktester.Runner do
       }
     after
       Enum.each(pids, &DynamicSupervisor.terminate_child(StrategySupervisor, &1))
+    end
+  end
+
+  # The `after` above does not run if the process running the backtest is killed
+  # (e.g. the web page that started it was closed): an exit signal from a linked
+  # process ends it on the spot. Its strategies then stay registered, and the next
+  # run's start_child would fail with :already_started. Runs hold the lock, so any
+  # strategy still running now belongs to a run that is already over.
+  defp stop_leftover_strategies do
+    for {_, pid, _, _} <- DynamicSupervisor.which_children(StrategySupervisor), is_pid(pid) do
+      DynamicSupervisor.terminate_child(StrategySupervisor, pid)
     end
   end
 
@@ -103,7 +115,9 @@ defmodule ExBacktester.Runner do
         []
       end
 
-    summary(:"buy_hold_#{shares}", curve, fills)
+    # A fixed name plus a `shares` field, not :"buy_hold_#{shares}": atoms are never
+    # garbage-collected, and in the web UI `shares` comes from a form field.
+    :buy_hold |> summary(curve, fills) |> Map.put(:shares, shares)
   end
 
   defp summarise(name) do
@@ -156,7 +170,7 @@ defmodule ExBacktester.Runner do
 
   defp print_row(r) do
     IO.puts(
-      String.pad_trailing(to_string(r.name), 20) <>
+      String.pad_trailing(label(r), 20) <>
       String.pad_leading(to_string(r.trades), 8) <>
       String.pad_leading(fmt_money(r.final_equity), 14) <>
       String.pad_leading(fmt_pct(r.total_return), 10) <>
@@ -164,6 +178,9 @@ defmodule ExBacktester.Runner do
       String.pad_leading(fmt_pct(r.max_drawdown), 9)
     )
   end
+
+  defp label(%{name: :buy_hold, shares: shares}), do: "buy_hold_#{shares}"
+  defp label(r), do: to_string(r.name)
 
   defp fmt_money(x), do: :erlang.float_to_binary(x * 1.0, decimals: 2)
   defp fmt(x), do: :erlang.float_to_binary(x * 1.0, decimals: 2)
