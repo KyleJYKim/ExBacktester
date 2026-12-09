@@ -68,9 +68,11 @@ defmodule ExBacktester.Recorder do
     {:reply, Enum.reverse(Map.get(state.curves, strategy, [])), state}
   end
 
-  def handle_call(:reset, _from, state) do
-    # Keep the subscription (the process is still subscribed to the feed); only clear recorded data.
-    {:reply, :ok, %{tracked: [], curves: %{}, subscribed?: state.subscribed?}}
+  def handle_call(:reset, _from, _state) do
+    # Forget the subscription too: `DataFeed.load/1` clears the feed's subscriber list,
+    # so after a reset the Recorder must subscribe again on the next `track/1`.
+    # Keeping `subscribed?: true` here made every second run in one VM record nothing.
+    {:reply, :ok, %{tracked: [], curves: %{}, subscribed?: false}}
   end
 
   # Bars arrive as calls, same protocol as strategies.

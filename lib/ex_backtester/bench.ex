@@ -67,45 +67,59 @@ defmodule ExBacktester.Bench do
   # Step 1b and later: closed-loop runs
 
   @doc """
-  Run N concurrent closed-loop clients against the live Broker.
+  Run N concurrent closed-loop clients against the Broker.
 
   Options:
     * `:z_ms`       - think time in ms (default 1)
     * `:warmup_ms`  - discarded warm-up period (default 500)
     * `:measure_ms` - measured period (default 3000)
-    * `:trace_broker` - trace the Broker to measure U_b (default false). Tracing adds
-      work to every schedule-in/out of the Broker, so compare X with it off.
+    * `:shards`     - if given, start K fresh Broker processes for this run and send
+      client i to shard rem(i, K), so each holds N/K accounts. Default: the
+      backtest's own Broker.
+    * `:trace_broker` - trace the Broker process(es) to measure their busy time
+      (default false). Tracing adds work to every schedule-in/out, so compare X with it off.
 
   Returns a map with the measured X, R, Z, the CPU utilization `u_cpu` (mean over
-  schedulers, 0..1) and, when traced, the Broker utilization `u_broker` (0..1) and
-  the number of trace events `trace_events`.
+  schedulers, 0..1) and `u_schedulers` (each scheduler's), and, when traced, `u_brokers` (each Broker process's
+  utilization, 0..1), their mean `u_broker`, and `trace_events`.
   """
   def run(n, opts \\ []) do
     z_ms = Keyword.get(opts, :z_ms, 1)
     warmup_ms = Keyword.get(opts, :warmup_ms, 500)
     measure_ms = Keyword.get(opts, :measure_ms, 3_000)
     trace? = Keyword.get(opts, :trace_broker, false)
+    shards = Keyword.get(opts, :shards)
 
-    accounts = for i <- 1..n, do: :"bench_#{n}_#{i}"
-    Enum.each(accounts, &Broker.open_account(&1, record_trades: false))
-    :ok = Broker.mark(bar(1.0))
+    servers = start_brokers(shards)
+
+    clients =
+      for i <- 1..n do
+        server = Enum.at(servers, rem(i, length(servers)))
+        acct = :"bench_#{n}_#{i}"
+        :ok = Broker.open_account(server, acct, record_trades: false)
+        {server, acct}
+      end
+
+    Enum.each(servers, &(:ok = Broker.mark(&1, bar(1.0))))
 
     start = now()
     measure_from = start + ms(warmup_ms)
     deadline = measure_from + ms(measure_ms)
 
-    monitor = Task.async(fn -> monitor(measure_from, deadline, trace?) end)
+    pids = Enum.map(servers, &GenServer.whereis/1)
+    monitor = Task.async(fn -> monitor(pids, measure_from, deadline, trace?) end)
 
     stats =
-      accounts |> Enum.map(fn acct ->
+      clients
+      |> Enum.map(fn {server, acct} ->
         Task.async(fn ->
-          ExBacktester.Bench.Client.run(acct, @ticker, z_ms, measure_from, deadline)
+          ExBacktester.Bench.Client.run(server, acct, @ticker, z_ms, measure_from, deadline)
         end)
       end)
       |> Task.await_many(:infinity)
 
     util = Task.await(monitor, :infinity)
-    drop_accounts(accounts)
+    if shards, do: Enum.each(servers, &GenServer.stop/1), else: drop_accounts(Enum.map(clients, &elem(&1, 1)))
 
     completed = Enum.sum(Enum.map(stats, & &1.completed))
     sum_r = Enum.sum(Enum.map(stats, & &1.sum_r_ns))
@@ -113,15 +127,29 @@ defmodule ExBacktester.Bench do
 
     %{
       n: n,
+      shards: length(servers),
       z_set_ms: z_ms,
       completed: completed,
       x_per_s: completed / (measure_ms / 1_000),
       r_us: safe_div(sum_r, completed) / 1_000,
       z_us: safe_div(sum_z, completed) / 1_000,
       u_cpu: util.u_cpu,
-      u_broker: util.u_broker,
+      u_schedulers: util.u_schedulers,
+      u_brokers: util.u_brokers,
+      u_broker: util.u_brokers && Enum.sum(util.u_brokers) / length(util.u_brokers),
       trace_events: util.trace_events
     }
+  end
+
+  # Fresh, unsupervised Broker processes running the Broker's own code.
+  # Not linked: a crash in one should fail its clients' calls, not this process.
+  defp start_brokers(nil), do: [Broker]
+
+  defp start_brokers(k) when is_integer(k) and k > 0 do
+    for _ <- 1..k do
+      {:ok, pid} = GenServer.start(Broker, :ok)
+      pid
+    end
   end
 
   # The Broker has no close_account: it never needs one in a backtest. Without this,
@@ -137,72 +165,78 @@ defmodule ExBacktester.Bench do
   #
   # The scheduler_wall_time flag belongs to the process that sets it (it is turned
   # off when that process exits), so this process both sets it and reads it.
-  defp monitor(from, deadline, trace?) do
-    pid = Process.whereis(Broker)
+  defp monitor(pids, from, deadline, trace?) do
     old_flag = :erlang.system_flag(:scheduler_wall_time, true)
     wait_until(from)
 
     sched0 = scheduler_wall_time()
     t0 = :erlang.monotonic_time()
-    if trace?, do: :erlang.trace(pid, true, [:running, :monotonic_timestamp, {:tracer, self()}])
+
+    if trace? do
+      Enum.each(pids, &:erlang.trace(&1, true, [:running, :monotonic_timestamp, {:tracer, self()}]))
+    end
 
     Process.send_after(self(), :stop, max(div(deadline - now(), 1_000_000), 0))
-    {busy, events} = if trace?, do: count_busy(pid, t0, nil, 0, 0), else: wait_stop()
+    # per pid: {start of the open scheduled-in interval or nil, busy time so far}
+    busy0 = Map.new(pids, &{&1, {nil, 0}})
+    {busy, events} = count_busy(busy0, t0, 0)
 
     t1 = :erlang.monotonic_time()
     sched1 = scheduler_wall_time()
     :erlang.system_flag(:scheduler_wall_time, old_flag)
 
-    {busy, events} = if trace?, do: stop_trace(pid, t0, t1, busy, events), else: {busy, events}
+    {busy, events} = if trace?, do: stop_trace(busy, t0, t1, events), else: {busy, events}
 
     %{
       u_cpu: cpu_utilization(sched0, sched1),
-      u_broker: if(trace?, do: busy / (t1 - t0)),
+      u_schedulers: per_scheduler(sched0, sched1),
+      u_brokers: if(trace?, do: Enum.map(pids, fn pid -> elem(busy[pid], 1) / (t1 - t0) end)),
       trace_events: events
     }
   end
 
-  defp wait_stop do
+  # Busy time of each process = sum of (out - in) over its scheduled-in intervals.
+  # If a process's first event is :out, it was already running at t0.
+  defp count_busy(busy, t0, events) do
     receive do
-      :stop -> {nil, 0}
-    end
-  end
-
-  # Busy time = sum of (out - in) over the Broker's scheduled-in intervals.
-  # `in_at` is the open interval's start; nil while the Broker is scheduled out.
-  # If the first event is :out, the Broker was already running at t0.
-  defp count_busy(pid, t0, in_at, busy, events) do
-    receive do
-      {:trace_ts, ^pid, :in, _, ts} ->
-        count_busy(pid, t0, ts, busy, events + 1)
-
-      {:trace_ts, ^pid, :out, _, ts} ->
-        count_busy(pid, t0, nil, busy + ts - (in_at || t0), events + 1)
+      {:trace_ts, pid, kind, _, ts} when kind in [:in, :out] and is_map_key(busy, pid) ->
+        count_busy(record(busy, pid, kind, ts, t0), t0, events + 1)
 
       :stop ->
-        {{in_at, busy}, events}
+        {busy, events}
     end
   end
 
+  defp record(busy, pid, :in, ts, _t0), do: Map.update!(busy, pid, fn {_, b} -> {ts, b} end)
+
+  defp record(busy, pid, :out, ts, t0),
+    do: Map.update!(busy, pid, fn {in_at, b} -> {nil, b + ts - (in_at || t0)} end)
+
   # Turn tracing off, then drain the events still on their way: trace_delivered
-  # replies only after every earlier trace message has reached this process.
-  defp stop_trace(pid, t0, t1, {in_at, busy}, events) do
-    :erlang.trace(pid, false, [:running])
-    ref = :erlang.trace_delivered(pid)
-    drain(pid, ref, {t0, t1}, in_at, busy, events)
+  # replies only after every earlier trace message of that process has arrived.
+  defp stop_trace(busy, t0, t1, events) do
+    refs =
+      for pid <- Map.keys(busy), into: %{} do
+        :erlang.trace(pid, false, [:running])
+        {:erlang.trace_delivered(pid), pid}
+      end
+
+    drain(busy, refs, t0, t1, events)
   end
 
-  defp drain(pid, ref, {t0, t1} = window, in_at, busy, events) do
+  defp drain(busy, refs, _t0, t1, events) when map_size(refs) == 0 do
+    # still scheduled in when tracing stopped: count up to t1
+    closed = Map.new(busy, fn {pid, {in_at, b}} -> {pid, {nil, if(in_at, do: b + t1 - in_at, else: b)}} end)
+    {closed, events}
+  end
+
+  defp drain(busy, refs, t0, t1, events) do
     receive do
-      {:trace_ts, ^pid, :in, _, ts} ->
-        drain(pid, ref, window, ts, busy, events + 1)
+      {:trace_ts, pid, kind, _, ts} when kind in [:in, :out] and is_map_key(busy, pid) ->
+        drain(record(busy, pid, kind, ts, t0), refs, t0, t1, events + 1)
 
-      {:trace_ts, ^pid, :out, _, ts} ->
-        drain(pid, ref, window, nil, busy + ts - (in_at || t0), events + 1)
-
-      {:trace_delivered, ^pid, ^ref} ->
-        # still scheduled in when tracing stopped: count up to t1
-        {if(in_at, do: busy + t1 - in_at, else: busy), events}
+      {:trace_delivered, _pid, ref} when is_map_key(refs, ref) ->
+        drain(busy, Map.delete(refs, ref), t0, t1, events)
     end
   end
 
@@ -223,6 +257,14 @@ defmodule ExBacktester.Bench do
       end)
 
     safe_div(active, total)
+  end
+
+  # Busy fraction of each normal scheduler, by id.
+  defp per_scheduler(s0, s1) do
+    for {id, {a1, t1}} <- Enum.sort(s1) do
+      {a0, t0} = Map.fetch!(s0, id)
+      safe_div(a1 - a0, t1 - t0)
+    end
   end
 
   defp wait_until(t) do

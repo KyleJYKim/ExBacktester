@@ -66,7 +66,7 @@ defmodule Mix.Tasks.Backtest do
     # The app owns the supervision tree, so it must be running before any process (Broker, DataFeed, ...) can be called.
     Mix.Task.run("app.start")
 
-    # Strategies log each fill at info and each rejection at debug; on years of
+    # Strategies log each fill and each rejection at debug; on years of
     # real data that buries the results table. Warnings and errors still show.
     Logger.configure(level: if(opts[:verbose], do: :debug, else: :warning))
 

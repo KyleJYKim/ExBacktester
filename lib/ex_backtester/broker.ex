@@ -88,6 +88,26 @@ defmodule ExBacktester.Broker do
     GenServer.call(__MODULE__, {:order, strategy, side, ticker, qty})
   end
 
+  # The same calls addressed to a given Broker process. The backtest has one
+  # Broker (above); the benchmark runs several, each holding part of the
+  # accounts, to measure whether splitting the Broker raises throughput.
+
+  @doc "`open_account/2` on the Broker process `server`."
+  @spec open_account(GenServer.server(), atom(), keyword()) :: :ok
+  def open_account(server, strategy, opts), do: GenServer.call(server, {:open_account, strategy, opts})
+
+  @doc "`mark/1` on the Broker process `server`."
+  @spec mark(GenServer.server(), Bar.t()) :: :ok
+  def mark(server, %Bar{} = bar), do: GenServer.call(server, {:mark, bar})
+
+  @doc "`order/4` on the Broker process `server`."
+  @spec order(GenServer.server(), atom(), side(), String.t(), pos_integer()) ::
+          {:ok, map()} | {:error, atom()}
+  def order(server, strategy, side, ticker, qty)
+      when side in [:buy, :sell] and is_integer(qty) and qty > 0 do
+    GenServer.call(server, {:order, strategy, side, ticker, qty})
+  end
+
   @doc "Current account state for a strategy."
   @spec account(atom()) :: account() | nil
   def account(strategy), do: GenServer.call(__MODULE__, {:account, strategy})
@@ -95,6 +115,14 @@ defmodule ExBacktester.Broker do
   @doc "Cash + positions marked at the last known price."
   @spec equity(atom()) :: float() | nil
   def equity(strategy), do: GenServer.call(__MODULE__, {:equity, strategy})
+
+  @doc """
+  Close every account and forget every price. A run calls this first, so that
+  accounts left by an earlier run in the same VM (the web UI runs many) cannot
+  leak cash or positions into this one: `open_account/2` keeps an existing account.
+  """
+  @spec reset() :: :ok
+  def reset, do: GenServer.call(__MODULE__, :reset)
 
   @doc "The starting cash every account is opened with."
   def starting_cash, do: @starting_cash
@@ -120,6 +148,11 @@ defmodule ExBacktester.Broker do
       })
 
     {:reply, :ok, %{state | accounts: accounts}}
+  end
+
+  def handle_call(:reset, _from, _state) do
+    {:ok, state} = init(:ok)
+    {:reply, :ok, state}
   end
 
   def handle_call({:mark, bar}, _from, state) do
