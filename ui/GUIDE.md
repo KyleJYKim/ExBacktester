@@ -105,7 +105,9 @@ every time, but it only listens on a port under `mix phx.server`. So tests,
 
 ### Try this
 
-1. In `page_controller.ex`, change the `<h1>` text, save, and reload the browser.
+1. In `page_controller.ex`, change the `<h1>` text, save, and reload
+   <http://localhost:4001/hello> (not `/`: since step 2 that is the LiveView, whose
+   heading lives in `backtest_live.ex`).
    The change shows without restarting the server: in dev, `Phoenix.CodeReloader`
    (a plug in the endpoint) recompiles changed files on the next request.
 2. Visit <http://localhost:4001/nope>: a 404, because the router has no route for it.

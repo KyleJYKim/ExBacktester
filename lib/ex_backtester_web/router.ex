@@ -29,5 +29,8 @@ defmodule ExBacktesterWeb.Router do
 
     # Step 1's static page, kept for comparison.
     get "/hello", PageController, :home
+
+    # Step 1's example
+    # get "/about", PageController, :about
   end
 end

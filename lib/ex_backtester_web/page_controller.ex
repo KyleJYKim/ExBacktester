@@ -11,6 +11,9 @@ defmodule ExBacktesterWeb.PageController do
 
   alias ExBacktester.Broker
 
+  @doc "Step 1's example."
+  # def about(conn, _params), do: html(conn, "<p>about<p>")
+
   def home(conn, _params) do
     # Data files the backtester can already use, e.g. ["aapl", "sample"].
     tickers =
