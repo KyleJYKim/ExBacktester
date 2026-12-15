@@ -232,7 +232,7 @@ that comes back. It runs in milliseconds as part of `mix test`.
 1. **Edit live.** With the server running, change the lede text in `render/1`,
    save, and reload the browser.
 2. **See the traffic.** Open the browser's dev tools (`Cmd+Option+I`) →
-   Network → filter "WS" → click the `websocket` row → Messages. Type in a
+   Network → filter "Socket" (called "WS" in older Chrome) → click the `websocket` row → Messages. Type in a
    field: one message up (`"event"` with the form), one message down (a small
    diff, not the page).
 3. **Add a rule.** In `backtest_form.ex`, make `qty` above 1,000 a *note*

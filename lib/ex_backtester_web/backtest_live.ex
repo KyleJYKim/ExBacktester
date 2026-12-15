@@ -343,6 +343,7 @@ defmodule ExBacktesterWeb.BacktestLive do
     <div class="field">
       <label for={"bt_#{@name}"}>{@label}</label>
       <input id={"bt_#{@name}"} name={"bt[#{@name}]"} type={@type} value={@params[@name]}
+        phx-debounce="300"
         aria-invalid={to_string(Map.has_key?(@errors, @name))} {@rest} />
       <span :if={@errors[@name]} class="error">{@errors[@name]}</span>
     </div>

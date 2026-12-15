@@ -6,7 +6,8 @@ defmodule ExBacktesterWeb.BacktestFormTest do
   @tickers ["AAPL", "SAMPLE"]
   @dates Enum.map(0..99, &Date.add(~D[2024-01-01], &1))
 
-  defp validate(changes), do: Form.validate(Map.merge(Form.defaults("SAMPLE"), changes), @tickers, @dates)
+  defp validate(changes),
+    do: Form.validate(Map.merge(Form.defaults("SAMPLE"), changes), @tickers, @dates)
 
   test "the defaults are a valid plan over the whole file" do
     {plan, errors} = validate(%{})
@@ -31,9 +32,16 @@ defmodule ExBacktesterWeb.BacktestFormTest do
 
   test "rules across fields" do
     assert {nil, %{"slow" => _}} = validate(%{"fast" => "30", "slow" => "10"})
-    assert {nil, %{"to" => "must be on or after from"}} = validate(%{"from" => "2024-02-01", "to" => "2024-01-01"})
-    assert {nil, %{"from" => "is after the file's last bar (2024-04-09)"}} = validate(%{"from" => "2030-01-01"})
-    assert {nil, %{"to" => "is before the file's first bar (2024-01-01)"}} = validate(%{"to" => "2020-01-01"})
+
+    assert {nil, %{"to" => "must be on or after from"}} =
+             validate(%{"from" => "2024-02-01", "to" => "2024-01-01"})
+
+    assert {nil, %{"from" => "is after the file's last bar (2024-04-09)"}} =
+             validate(%{"from" => "2030-01-01"})
+
+    assert {nil, %{"to" => "is before the file's first bar (2024-01-01)"}} =
+             validate(%{"to" => "2020-01-01"})
+
     assert {nil, %{"strategies" => _}} = validate(%{"sma" => "false", "meanrev" => "false"})
   end
 
@@ -50,7 +58,9 @@ defmodule ExBacktesterWeb.BacktestFormTest do
   test "a plan becomes Runner arguments, with fixed strategy names" do
     {plan, _} = validate(%{"fast" => "5", "slow" => "20", "qty" => "7", "from" => "2024-01-11"})
 
-    assert [{ExBacktester.Strategy.SmaCrossover, sma}, {ExBacktester.Strategy.MeanReversion, mr}] = Form.specs(plan)
+    assert [{ExBacktester.Strategy.SmaCrossover, sma}, {ExBacktester.Strategy.MeanReversion, mr}] =
+             Form.specs(plan)
+
     assert sma[:name] == :sma and sma[:fast] == 5 and sma[:slow] == 20 and sma[:qty] == 7
     assert mr[:name] == :meanrev and mr[:window] == 20 and mr[:entry] == 2.0
 
@@ -66,5 +76,14 @@ defmodule ExBacktesterWeb.BacktestFormTest do
 
     {plan, _} = validate(%{"to" => "2024-01-19"})
     assert length(plan.notes) == 2
+  end
+
+  test "a qty above 1,000 is a note, not an error" do
+    {plan, errors} = validate(%{"qty" => "1001"})
+    assert errors == %{}
+    assert Enum.any?(plan.notes, &(&1 =~ "lack of cash"))
+
+    {plan, _} = validate(%{"qty" => "1000"})
+    refute Enum.any?(plan.notes, &(&1 =~ "lack of cash"))
   end
 end

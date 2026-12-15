@@ -75,8 +75,11 @@ defmodule ExBacktesterWeb.BacktestForm do
     # Rules that compare two fields, checked only once each field is valid on its own.
     errors =
       errors
-      |> add_if(sma? and ok?(values, ["fast", "slow"]) and values["fast"] >= values["slow"],
-        "slow", "must be larger than fast (#{values["fast"]})")
+      |> add_if(
+        sma? and ok?(values, ["fast", "slow"]) and values["fast"] >= values["slow"],
+        "slow",
+        "must be larger than fast (#{values["fast"]})"
+      )
       |> add_if(not sma? and not meanrev?, "strategies", "pick at least one strategy")
 
     {from, to, bars} = window(values, dates)
@@ -107,7 +110,8 @@ defmodule ExBacktesterWeb.BacktestForm do
         bars: bars,
         qty: values["qty"],
         strategies: strategies,
-        notes: notes(strategies, bars)
+        # new rule
+        notes: notes(strategies, bars) ++ qty_notes(values["qty"])
       }
 
       {plan, errors}
@@ -130,7 +134,14 @@ defmodule ExBacktesterWeb.BacktestForm do
 
       {:meanrev, window, entry} ->
         {MeanReversion,
-         [name: :meanrev, ticker: plan.ticker, window: window, entry: entry, exit: 0.0, qty: plan.qty]}
+         [
+           name: :meanrev,
+           ticker: plan.ticker,
+           window: window,
+           entry: entry,
+           exit: 0.0,
+           qty: plan.qty
+         ]}
     end)
   end
 
@@ -153,15 +164,24 @@ defmodule ExBacktesterWeb.BacktestForm do
   defp notes(strategies, bars) do
     Enum.flat_map(strategies, fn
       {:sma, _fast, slow} when bars <= slow ->
-        ["SMA needs more than #{slow} bars before its first signal; the range has #{bars}, so it will not trade."]
+        [
+          "SMA needs more than #{slow} bars before its first signal; the range has #{bars}, so it will not trade."
+        ]
 
       {:meanrev, window, _} when bars < window ->
-        ["Mean reversion needs at least #{window} bars; the range has #{bars}, so it will not trade."]
+        [
+          "Mean reversion needs at least #{window} bars; the range has #{bars}, so it will not trade."
+        ]
 
       _ ->
         []
     end)
   end
+
+  defp qty_notes(qty) when qty > 1_000,
+    do: ["#{qty} shares per order is large; orders may be rejected for lack of cash."]
+
+  defp qty_notes(_qty), do: []
 
   # ── field checks: each returns {:ok, value} or {:error, message} ──
 
